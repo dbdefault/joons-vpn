@@ -35,7 +35,9 @@ Run as administrator with the actual expected public IPv4 and local runtime path
 
 The example IP is a documentation address, not a server. Installation creates a public desktop shortcut and fixed Windows tasks. Interactive local users can request status, on or off; only administrators and SYSTEM can access the private runtime. Do not install on shared machines where interactive users should not control routing. Installation alone does not start the tunnel.
 
-Open **JOONS VPN 3** or use `joons-vpn.exe status`, `on`, `off` or `exit` from `C:\Program Files\JOONS VPN 3`. `exit` inspects egress; it does not stop the app. `off` stops only the managed tunnel. Existing proxy settings, other applications and their automatic startup settings are not changed.
+Open **JOONS VPN 3** or use `joons-vpn.exe status`, `on`, `off` or `exit` from `C:\Program Files\JOONS VPN 3`. `exit` inspects egress; it does not stop the app. By default `off` stops only the managed tunnel. No automatic startup settings are changed.
+
+For an incompatible desktop proxy, an administrator may provision an optional, trusted `runtime\proxy.ps1` and its expected plain hexadecimal SHA-256 in `runtime\proxy.sha256` inside the protected installation. The adapter executes as SYSTEM. Never install one from an untrusted source. `-Action active` must return one Boolean. Only if true, `-Action pause` must suspend the proxy before tunneling. `-Action restore` must idempotently resume it after disconnect or startup failure. Throw on failure. The module does not accept adapter paths or command lines from clients.
 
 ## MCP
 

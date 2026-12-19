@@ -5,6 +5,13 @@ $runtime = Join-Path $PSScriptRoot 'runtime'
 $exe = Join-Path $runtime 'mihomo.exe'
 $intent = Join-Path $runtime 'enabled'
 $taskName = 'JOONS3_VPN_engine'
+$resume = Join-Path $runtime 'resume-proxy'
+$proxy = Join-Path $runtime 'proxy.ps1'
+function ProxyAction([string]$Operation) {
+    $pin = [IO.File]::ReadAllText("$runtime\proxy.sha256").Trim()
+    if ((Get-FileHash -LiteralPath $proxy).Hash -ne $pin) { throw 'Proxy adapter integrity failure' }
+    & $proxy -Action $Operation
+}
 $expected = (Get-Content "$runtime\expected.txt" -Raw).Trim()
 function Engine {
     Get-Process -Name mihomo -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }
@@ -40,13 +47,24 @@ function Probe {
     }
     return ''
 }
+function Wait-TunnelDown {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ((Tunnel) -and $timer.Elapsed.TotalSeconds -lt 10) { Start-Sleep -Milliseconds 300 }
+    if ((Engine) -or (Tunnel)) { throw 'Tunnel shutdown not confirmed' }
+}
+function Resume-Proxy {
+    if (Test-Path $resume) {
+        ProxyAction restore | Out-Null
+        [IO.File]::Delete($resume)
+    }
+}
 function Disable-Managed {
     [IO.File]::Delete($intent)
     Stop-ScheduledTask -TaskName $taskName
     foreach ($p in @(Engine)) { if (!$p.HasExited) { $p.Kill(); $null = $p.WaitForExit(5000) } }
-    $timer = [Diagnostics.Stopwatch]::StartNew()
-    while ((Tunnel) -and $timer.Elapsed.TotalSeconds -lt 10) { Start-Sleep -Milliseconds 300 }
-    if ((Engine) -or (Tunnel) -or (Get-ScheduledTask $taskName).State -eq 'Running') { throw 'Tunnel shutdown not confirmed' }
+    Wait-TunnelDown
+    if ((Get-ScheduledTask $taskName).State -eq 'Running') { throw 'Engine task still running' }
+    Resume-Proxy
 }
 if ($Action -eq 'engine') {
     try {
@@ -64,7 +82,14 @@ if ($Action -eq 'engine') {
             if (!$p.HasExited) { $p.Kill(); $null = $p.WaitForExit(5000) }
         }
     }
-    } finally { [IO.File]::Delete($intent) }
+    } finally {
+        $unexpected = Test-Path $intent
+        [IO.File]::Delete($intent)
+        if ($unexpected -and (Test-Path $resume)) {
+            Wait-TunnelDown
+            Resume-Proxy
+        }
+    }
     exit 1
 }
 $reply = [ordered]@{id=[guid]::NewGuid().ToString('N');started=$started;ok=$false;connected=$false;mode='unknown';ip='';message='Operation failed'}
@@ -80,10 +105,17 @@ try {
     }
     if ($Action -eq 'on' -and !(Engine)) {
         $reply.message = 'Conflicting tunnel or listener'
-        if ((Tunnel) -or (Get-NetAdapter -Name UCSS -ErrorAction SilentlyContinue).Status -eq 'Up' -or
+        $handoff = (Test-Path $proxy) -and (ProxyAction active)
+        if ((Tunnel) -or (!$handoff -and (Get-NetAdapter -Name UCSS -ErrorAction SilentlyContinue).Status -eq 'Up') -or
             (Get-NetTCPConnection -State Listen -LocalPort 17891,19091 -ErrorAction SilentlyContinue)) { throw 'conflict' }
         $reply.message = 'Runtime integrity check failed'
         Integrity
+        if ($handoff) {
+            $reply.message = 'Proxy handoff failed'
+            [IO.File]::WriteAllText($resume,$reply.id)
+            $initiated = $true
+            ProxyAction pause | Out-Null
+        }
         $reply.message = 'Engine startup failed'
         $initiated = $true
         [IO.File]::WriteAllText($intent,$reply.id)
@@ -94,7 +126,7 @@ try {
             Start-Sleep -Milliseconds 500
         }
     }
-    if ($Action -ne 'on' -and !(Engine) -and !(Tunnel) -and (Get-ScheduledTask $taskName).State -eq 'Ready') {
+    if ($Action -ne 'on' -and !(Engine) -and !(Tunnel) -and (Get-ScheduledTask $taskName).State -eq 'Ready' -and !(Test-Path $resume)) {
         $reply.mode = 'off'; $reply.ok = $true; $reply.message = 'JOONS VPN off'
     } else {
         $reply.mode = 'unverified'

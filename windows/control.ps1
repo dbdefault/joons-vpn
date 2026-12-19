@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 try {
     if ($Action -eq 'exit') { $Action = 'status' }
     $file = Join-Path $PSScriptRoot "$Action.json"
-    $old = if (Test-Path $file) { (Get-Content -Raw $file | ConvertFrom-Json).id }
+    $old = if (Test-Path $file) { ([IO.File]::ReadAllText($file) | ConvertFrom-Json).id }
     $scheduler = New-Object -ComObject Schedule.Service
     $scheduler.Connect()
     $task = $scheduler.GetFolder('\').GetTask("JOONS3_VPN_$Action")
@@ -14,7 +14,7 @@ try {
     while ($clock.Elapsed.TotalSeconds -lt 125) {
         Start-Sleep -Milliseconds 250
         if (!(Test-Path $file)) { continue }
-        $text = Get-Content -Raw $file
+        $text = [IO.File]::ReadAllText($file)
         $result = $text | ConvertFrom-Json
         if ($result.id -and $result.id -ne $old -and $result.started -ge $start.Ticks) {
             $result | Select-Object ok,connected,mode,ip,message | ConvertTo-Json -Compress
@@ -27,7 +27,7 @@ try {
     $reason = switch ($_.Exception.Message) {
         busy { 'Request already running; check status' }
         timeout { 'Result unknown; check status before retrying' }
-        default { 'Cannot access the installed VPN task or result' }
+        default { "Cannot access the installed VPN task or result (line $($_.InvocationInfo.ScriptLineNumber))" }
     }
     @{ok=$false;connected=$false;mode='unknown';ip='';message=$reason} | ConvertTo-Json -Compress
     exit 1
