@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "product": "JOONS 3.0",
+  "module": "JOONS VPN 261220",
+  "revision": "261220",
+  "repository": "dbdefault/joons-vpn",
+  "transport": "stdio",
+  "executable": "joons-vpn",
+  "args": ["serve"],
+  "targets": ["windows-x86_64", "linux-x86_64"],
+  "tools": [
+    {"id":"vpn.status","category":"Network/VPN","description":"Check the specified Windows host's tunnel and verified egress."},
+    {"id":"vpn.exit","category":"Network/VPN","description":"Read the selected exit and IP without changing the route."},
+    {"id":"vpn.on","category":"Network/VPN","description":"Start the Seattle tunnel on the specified Windows host and verify the exit."},
+    {"id":"vpn.off","category":"Network/VPN","description":"Stop the managed tunnel on the specified Windows host without starting another VPN."}
+  ]
+}

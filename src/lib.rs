@@ -1,0 +1,467 @@
+use rmcp::{
+    ErrorData, RoleServer, ServerHandler,
+    model::{
+        CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, ListToolsResult,
+        PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
+    },
+    service::RequestContext,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{io::AsyncReadExt, process::Command, sync::Mutex};
+
+pub const REVISION: &str = "261220";
+pub const POWERSHELL: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+pub const SCRIPT: &str = r"C:\Program Files\JOONS VPN 3\control.ps1";
+pub const DEADLINE: Duration = Duration::from_secs(150);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Status,
+    On,
+    Off,
+    Exit,
+}
+
+impl Action {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "status" => Ok(Self::Status),
+            "on" => Ok(Self::On),
+            "off" => Ok(Self::Off),
+            "exit" => Ok(Self::Exit),
+            _ => Err("expected status|on|off|exit".into()),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Status => "status",
+            Self::On => "on",
+            Self::Off => "off",
+            Self::Exit => "exit",
+        }
+    }
+
+    pub fn read_only(self) -> bool {
+        matches!(self, Self::Status | Self::Exit)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub schema_version: u32,
+    pub targets: Vec<Target>,
+    pub ssh: Option<SshConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SshConfig {
+    pub executable: PathBuf,
+    pub config_file: PathBuf,
+    pub known_hosts_file: PathBuf,
+    pub identity_file: PathBuf,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Target {
+    pub target_pc: String,
+    #[serde(flatten)]
+    pub backend: Backend,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "transport", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Backend {
+    Local,
+    Ssh { ssh_alias: String },
+}
+
+fn safe_name(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+fn validate_path(path: &Path) -> Result<(), String> {
+    if !path.is_absolute()
+        || path
+            .to_str()
+            .is_none_or(|s| s.chars().any(|c| c.is_control()) || s.contains(['%', '~', '"']))
+    {
+        return Err("configuration paths must be absolute, literal, Unicode paths".into());
+    }
+    Ok(())
+}
+
+impl Config {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let config: Self =
+            serde_json::from_str(text).map_err(|_| "invalid VPN configuration JSON".to_string())?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != 1 || self.targets.is_empty() {
+            return Err("configuration requires schema_version 1 and explicit targets".into());
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for target in &self.targets {
+            if !safe_name(&target.target_pc) || !names.insert(&target.target_pc) {
+                return Err("target_pc names must be unique literal identifiers".into());
+            }
+            match &target.backend {
+                Backend::Local if !cfg!(windows) => {
+                    return Err("local Windows backend requires Windows".into());
+                }
+                Backend::Ssh { ssh_alias } if !safe_name(ssh_alias) || self.ssh.is_none() => {
+                    return Err("SSH target requires a literal alias and SSH configuration".into());
+                }
+                _ => {}
+            }
+        }
+        if let Some(ssh) = &self.ssh {
+            for path in [
+                &ssh.executable,
+                &ssh.config_file,
+                &ssh.known_hosts_file,
+                &ssh.identity_file,
+            ] {
+                validate_path(path)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn target(&self, name: &str) -> Result<&Target, String> {
+        self.targets
+            .iter()
+            .find(|target| target.target_pc == name)
+            .ok_or_else(|| "target_pc is not explicitly allowed; no fallback".into())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackendResult {
+    pub ok: bool,
+    pub connected: bool,
+    pub mode: String,
+    pub ip: String,
+    pub message: String,
+}
+
+impl BackendResult {
+    pub fn failure(message: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            connected: false,
+            mode: "unknown".into(),
+            ip: String::new(),
+            message: message.into(),
+        }
+    }
+
+    pub fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| "backend stdout must be UTF-8 JSON".to_string())?
+            .trim_start_matches('\u{feff}');
+        let result: Self = serde_json::from_str(text)
+            .map_err(|_| "backend stdout does not match the JSON contract".to_string())?;
+        if !result.ip.is_empty() && result.ip.parse::<std::net::IpAddr>().is_err() {
+            return Err("backend ip must be an IP address or empty".into());
+        }
+        if !matches!(
+            result.mode.as_str(),
+            "off" | "seattle" | "unknown" | "unverified"
+        ) {
+            return Err("backend mode must be off|seattle|unknown|unverified".into());
+        }
+        Ok(result)
+    }
+}
+
+#[derive(Debug)]
+pub struct Invocation {
+    pub executable: PathBuf,
+    pub args: Vec<String>,
+}
+
+pub fn local_invocation(action: Action) -> Invocation {
+    Invocation {
+        executable: POWERSHELL.into(),
+        args: [
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-ExecutionPolicy",
+            "RemoteSigned",
+            "-File",
+            SCRIPT,
+            "-Action",
+            action.as_str(),
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect(),
+    }
+}
+
+pub fn invocation(config: &Config, name: &str, action: Action) -> Result<Invocation, String> {
+    let target = config.target(name)?;
+    match &target.backend {
+        Backend::Local => {
+            if !cfg!(windows) {
+                return Err("local Windows backend requires Windows".into());
+            }
+            Ok(local_invocation(action))
+        }
+        Backend::Ssh { ssh_alias } => {
+            let ssh = config.ssh.as_ref().ok_or("SSH configuration is required")?;
+            let mut args = vec![
+                "-F".into(),
+                ssh.config_file.to_string_lossy().into_owned(),
+                "-T".into(),
+            ];
+            for option in [
+                "BatchMode=yes".into(),
+                "StrictHostKeyChecking=yes".into(),
+                "IdentitiesOnly=yes".into(),
+                "PasswordAuthentication=no".into(),
+                "KbdInteractiveAuthentication=no".into(),
+                "ConnectionAttempts=1".into(),
+                "ConnectTimeout=150".into(),
+                "ForwardAgent=no".into(),
+                "ClearAllForwardings=yes".into(),
+                "PermitLocalCommand=no".into(),
+                format!("UserKnownHostsFile=\"{}\"", ssh.known_hosts_file.display()),
+                format!("IdentityFile=\"{}\"", ssh.identity_file.display()),
+            ] {
+                args.extend(["-o".into(), option]);
+            }
+            args.push(ssh_alias.clone());
+            args.push(format!(
+                "{POWERSHELL} -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden \
+                 -ExecutionPolicy RemoteSigned -File \"{SCRIPT}\" -Action {}",
+                action.as_str()
+            ));
+            Ok(Invocation {
+                executable: ssh.executable.clone(),
+                args,
+            })
+        }
+    }
+}
+
+pub async fn execute(call: Invocation) -> Result<BackendResult, String> {
+    let mut command = Command::new(call.executable);
+    command
+        .args(call.args)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        command.creation_flags(0x08000000);
+        for key in ["SystemRoot", "WINDIR", "TEMP", "TMP"] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|_| "backend process could not be started".to_string())?;
+    let mut stdout = child.stdout.take().ok_or("backend stdout unavailable")?;
+    let mut stderr = child.stderr.take().ok_or("backend stderr unavailable")?;
+    let mut output = Vec::new();
+    let mut sink = tokio::io::sink();
+    let result = tokio::time::timeout(DEADLINE, async {
+        tokio::try_join!(
+            child.wait(),
+            stdout.read_to_end(&mut output),
+            tokio::io::copy(&mut stderr, &mut sink)
+        )
+    })
+    .await;
+    match result {
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            Err("backend exceeded 150 seconds; not retried; remote outcome may be unknown".into())
+        }
+        Ok(Err(_)) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            Err("backend process I/O failed; not retried; outcome may be unknown".into())
+        }
+        Ok(Ok((status, _, _))) => {
+            let parsed = BackendResult::parse(&output)?;
+            if !status.success() && parsed.ok {
+                return Err("backend exited unsuccessfully despite ok:true".into());
+            }
+            Ok(parsed)
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct VpnServer {
+    config: Arc<Config>,
+    locks: Arc<Vec<Mutex<()>>>,
+}
+
+impl VpnServer {
+    pub fn new(config: Config) -> Result<Self, String> {
+        config.validate()?;
+        let locks = config.targets.iter().map(|_| Mutex::new(())).collect();
+        Ok(Self {
+            config: Arc::new(config),
+            locks: Arc::new(locks),
+        })
+    }
+
+    pub fn tools(&self) -> Vec<Tool> {
+        [
+            (Action::Status, "Read VPN connection status."),
+            (Action::On, "Connect the configured VPN."),
+            (Action::Off, "Disconnect the configured VPN."),
+            (
+                Action::Exit,
+                "Read the Seattle VPN exit information without changes.",
+            ),
+        ]
+        .into_iter()
+        .map(|(action, description)| {
+            let mut tool = Tool::new(
+                format!("vpn.{}", action.as_str()),
+                description,
+                json!({
+                    "type":"object",
+                    "properties":{"host":{"type":"string","enum":
+                        self.config.targets.iter().map(|t| &t.target_pc).collect::<Vec<_>>()
+                    }},
+                    "required":["host"],
+                    "additionalProperties":false
+                })
+                .as_object()
+                .expect("literal object")
+                .clone(),
+            );
+            if !action.read_only() {
+                Arc::make_mut(&mut tool.input_schema)
+                    .get_mut("properties")
+                    .and_then(Value::as_object_mut)
+                    .expect("literal properties")
+                    .insert(
+                        "approval_ticket".into(),
+                        json!({
+                            "type":"string",
+                            "description":"Gateway-only ticket consumed before forwarding; direct module calls must omit it."
+                        }),
+                    );
+            }
+            tool.output_schema = Some(Arc::new(
+                json!({
+                    "type":"object",
+                    "properties":{
+                        "ok":{"type":"boolean"},
+                        "connected":{"type":"boolean"},
+                        "mode":{"type":"string","enum":["off","seattle","unknown","unverified"]},
+                        "ip":{"type":"string"},
+                        "message":{"type":"string"}
+                    },
+                    "required":["ok","connected","mode","ip","message"],
+                    "additionalProperties":false
+                })
+                .as_object()
+                .expect("literal object")
+                .clone(),
+            ));
+            tool.with_annotations(
+                ToolAnnotations::new()
+                    .read_only(action.read_only())
+                    .destructive(!action.read_only()),
+            )
+        })
+        .collect()
+    }
+
+    pub async fn invoke(&self, name: &str, arguments: Value) -> Result<CallToolResult, ErrorData> {
+        let action = name
+            .strip_prefix("vpn.")
+            .and_then(|v| Action::parse(v).ok())
+            .ok_or_else(|| ErrorData::invalid_params("unknown VPN tool", None))?;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Arguments {
+            host: String,
+        }
+        let args: Arguments = serde_json::from_value(arguments).map_err(|_| {
+            ErrorData::invalid_params("only explicit string host is accepted", None)
+        })?;
+        let call = invocation(&self.config, &args.host, action)
+            .map_err(|e| ErrorData::invalid_params(e, None))?;
+        let index = self
+            .config
+            .targets
+            .iter()
+            .position(|t| t.target_pc == args.host)
+            .expect("validated target");
+        let _guard = self.locks[index].lock().await;
+        let result = execute(call).await.unwrap_or_else(BackendResult::failure);
+        let failed = !result.ok;
+        let mut response = CallToolResult::structured(
+            serde_json::to_value(result).expect("serializable backend result"),
+        );
+        response.is_error = Some(failed);
+        Ok(response)
+    }
+}
+
+impl ServerHandler for VpnServer {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(
+            Implementation::new("joons-vpn", REVISION).with_title("JOONS VPN 261220"),
+        )
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        Ok(ListToolsResult::with_all_items(self.tools()))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        self.invoke(
+            request.name.as_ref(),
+            Value::Object(request.arguments.unwrap_or_default()),
+        )
+        .await
+        .map(Into::into)
+    }
+}

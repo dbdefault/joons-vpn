@@ -1,0 +1,17 @@
+[package]
+name = "joons-vpn"
+version = "0.1.0+261220"
+edition = "2024"
+publish = false
+license = "MIT"
+repository = "https://github.com/dbdefault/joons-vpn"
+description = "JOONS 3.0 VPN stdio MCP module and local Windows CLI"
+
+[dependencies]
+rmcp = { version = "=3.16.0", default-features = false, features = ["server", "transport-io"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "io-util", "io-std", "sync"] }
+
+[profile.release]
+strip = true
