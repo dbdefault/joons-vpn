@@ -397,18 +397,21 @@ impl VpnServer {
         ]
         .into_iter()
         .map(|(action, description)| {
+            let mut schema = json!({
+                "type":"object",
+                "properties":{"host":{"type":"string","enum":hosts}},
+                "additionalProperties":false
+            });
+            if self.config.is_some() || !action.read_only() {
+                schema["required"] = json!(["host"]);
+            }
             let mut tool = Tool::new(
                 format!("vpn.{}", action.as_str()),
                 description,
-                json!({
-                    "type":"object",
-                    "properties":{"host":{"type":"string","enum":hosts}},
-                    "required":["host"],
-                    "additionalProperties":false
-                })
-                .as_object()
-                .expect("literal object")
-                .clone(),
+                schema
+                    .as_object()
+                    .expect("literal object")
+                    .clone(),
             );
             if !action.read_only() {
                 Arc::make_mut(&mut tool.input_schema)
