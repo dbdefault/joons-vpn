@@ -109,6 +109,29 @@ fn backend_stdout_is_a_strict_typed_contract() {
 }
 
 #[tokio::test]
+async fn isolated_probe_rejects_changes_and_unknown_hosts() {
+    let server = VpnServer::probe();
+    for name in ["vpn.on", "vpn.off"] {
+        assert!(
+            server
+                .invoke(name, json!({"host":"TEST-PC"}))
+                .await
+                .is_err()
+        );
+    }
+    for name in ["vpn.status", "vpn.exit"] {
+        assert!(server.invoke(name, json!({"host":"OTHER"})).await.is_err());
+        let reply = server
+            .invoke(name, json!({"host":"TEST-PC"}))
+            .await
+            .unwrap();
+        let value = reply.structured_content.unwrap();
+        assert_eq!(value["message"], "isolated contract probe");
+        assert_eq!(value["mode"], "unknown");
+    }
+}
+
+#[tokio::test]
 async fn tools_require_explicit_target_and_reject_shell_input() {
     let server = VpnServer::new(fixture()).unwrap();
     let tools = serde_json::to_value(server.tools()).unwrap();

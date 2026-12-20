@@ -11,7 +11,27 @@
   "tools": [
     {"id":"vpn.status","category":"Network/VPN","description":"Check the specified Windows host's tunnel and verified egress."},
     {"id":"vpn.exit","category":"Network/VPN","description":"Read the selected exit and IP without changing the route."},
-    {"id":"vpn.on","category":"Network/VPN","description":"Start the Seattle tunnel on the specified Windows host and verify the exit."},
-    {"id":"vpn.off","category":"Network/VPN","description":"Stop the managed tunnel on the specified Windows host without starting another VPN."}
+    {
+      "id":"vpn.on","category":"Network/VPN","description":"Start the Seattle tunnel on the specified Windows host and verify the exit.",
+      "metadata_only":true,
+      "input_schema":{
+        "type":"object","required":["host"],"additionalProperties":false,
+        "properties":{
+          "host":{"type":"string","enum":["TEST-PC"]},
+          "approval_ticket":{"type":"string","description":"Gateway-only ticket consumed before forwarding; direct module calls must omit it."}
+        }
+      }
+    },
+    {
+      "id":"vpn.off","category":"Network/VPN","description":"Stop the managed tunnel on the specified Windows host without starting another VPN.",
+      "metadata_only":true,
+      "input_schema":{
+        "type":"object","required":["host"],"additionalProperties":false,
+        "properties":{
+          "host":{"type":"string","enum":["TEST-PC"]},
+          "approval_ticket":{"type":"string","description":"Gateway-only ticket consumed before forwarding; direct module calls must omit it."}
+        }
+      }
+    }
   ]
 }
