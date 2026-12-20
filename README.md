@@ -68,4 +68,6 @@ Restrict write access to the configuration and SSH files. Authorize only trusted
 
 ## Verification boundaries
 
+Use `joons-release ci --contract vpn.contract.json` with a contract-aware Release. For `serve` only, `JOONS_CONTRACT_PROBE=1` selects a synthetic `TEST-PC` catalog instead of loading operator configuration. Only status and exit return isolated responses; on and off are metadata-only and rejected by the probe server. No tunnel or exit IP is tested. Never set this variable on the live service. Normal operation still requires the operator's configured host names.
+
 Verified means the managed engine owns the controller, the tunnel is up, the selected outbound is Seattle and a direct IPv4 HTTPS probe matches the operator's expected IP. A connected check contacts api.ipify.org or ipv4.icanhazip.com. This does not test IPv6, every DNS path, or apps with explicit proxies. It is not a kill switch. A failed start attempts to remove the managed tunnel; ordinary routes can then carry traffic. Keep independent management access available during testing.

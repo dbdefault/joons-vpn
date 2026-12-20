@@ -325,7 +325,7 @@ pub async fn execute(call: Invocation) -> Result<BackendResult, String> {
 
 #[derive(Clone)]
 pub struct VpnServer {
-    config: Arc<Config>,
+    config: Option<Arc<Config>>,
     locks: Arc<Vec<Mutex<()>>>,
 }
 
@@ -334,12 +334,23 @@ impl VpnServer {
         config.validate()?;
         let locks = config.targets.iter().map(|_| Mutex::new(())).collect();
         Ok(Self {
-            config: Arc::new(config),
+            config: Some(Arc::new(config)),
             locks: Arc::new(locks),
         })
     }
 
+    pub fn probe() -> Self {
+        Self {
+            config: None,
+            locks: Arc::new(Vec::new()),
+        }
+    }
+
     pub fn tools(&self) -> Vec<Tool> {
+        let hosts: Vec<&str> = match &self.config {
+            Some(cfg) => cfg.targets.iter().map(|t| t.target_pc.as_str()).collect(),
+            None => vec!["TEST-PC"],
+        };
         [
             (Action::Status, "Read VPN connection status."),
             (Action::On, "Connect the configured VPN."),
@@ -356,9 +367,7 @@ impl VpnServer {
                 description,
                 json!({
                     "type":"object",
-                    "properties":{"host":{"type":"string","enum":
-                        self.config.targets.iter().map(|t| &t.target_pc).collect::<Vec<_>>()
-                    }},
+                    "properties":{"host":{"type":"string","enum":hosts}},
                     "required":["host"],
                     "additionalProperties":false
                 })
@@ -418,10 +427,18 @@ impl VpnServer {
         let args: Arguments = serde_json::from_value(arguments).map_err(|_| {
             ErrorData::invalid_params("only explicit string host is accepted", None)
         })?;
-        let call = invocation(&self.config, &args.host, action)
+        let Some(config) = &self.config else {
+            if !action.read_only() || args.host != "TEST-PC" {
+                return Err(ErrorData::invalid_params("invalid VPN probe", None));
+            }
+            return Ok(CallToolResult::structured(json!({
+                "ok":true,"connected":false,"mode":"unknown","ip":"",
+                "message":"isolated contract probe"
+            })));
+        };
+        let call = invocation(config, &args.host, action)
             .map_err(|e| ErrorData::invalid_params(e, None))?;
-        let index = self
-            .config
+        let index = config
             .targets
             .iter()
             .position(|t| t.target_pc == args.host)

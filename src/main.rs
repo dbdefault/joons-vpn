@@ -19,14 +19,18 @@ async fn run() -> Result<i32, String> {
         return Err("usage: joons-vpn serve|status|on|off|exit".into());
     }
     if args[0] == "serve" {
-        let path = std::env::var_os("JOONS_VPN_CONFIG")
-            .ok_or("JOONS_VPN_CONFIG must name an operator-managed JSON configuration")?;
-        if !std::path::Path::new(&path).is_absolute() {
-            return Err("JOONS_VPN_CONFIG must be an absolute path".into());
-        }
-        let text = std::fs::read_to_string(path)
-            .map_err(|_| "could not read VPN configuration".to_string())?;
-        let server = VpnServer::new(Config::parse(&text)?)?;
+        let server = if std::env::var("JOONS_CONTRACT_PROBE").as_deref() == Ok("1") {
+            VpnServer::probe()
+        } else {
+            let path = std::env::var_os("JOONS_VPN_CONFIG")
+                .ok_or("JOONS_VPN_CONFIG must name an operator-managed JSON configuration")?;
+            if !std::path::Path::new(&path).is_absolute() {
+                return Err("JOONS_VPN_CONFIG must be an absolute path".into());
+            }
+            let text = std::fs::read_to_string(path)
+                .map_err(|_| "could not read VPN configuration".to_string())?;
+            VpnServer::new(Config::parse(&text)?)?
+        };
         server
             .serve(stdio())
             .await
