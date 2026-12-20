@@ -19,6 +19,7 @@ use tokio::{io::AsyncReadExt, process::Command, sync::Mutex};
 pub const REVISION: &str = "261220";
 pub const POWERSHELL: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
 pub const SCRIPT: &str = r"C:\Program Files\JOONS VPN 3\control.ps1";
+pub const LINUX_CONTROL: &str = "/opt/joons-vpn-3/control.sh";
 pub const DEADLINE: Duration = Duration::from_secs(150);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,9 +72,19 @@ pub struct SshConfig {
     pub identity_file: PathBuf,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Platform {
+    #[default]
+    Windows,
+    Linux,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Target {
     pub target_pc: String,
+    #[serde(default)]
+    pub platform: Platform,
     #[serde(flatten)]
     pub backend: Backend,
 }
@@ -125,8 +136,11 @@ impl Config {
                 return Err("target_pc names must be unique literal identifiers".into());
             }
             match &target.backend {
-                Backend::Local if !cfg!(windows) => {
+                Backend::Local if target.platform == Platform::Windows && !cfg!(windows) => {
                     return Err("local Windows backend requires Windows".into());
+                }
+                Backend::Local if target.platform == Platform::Linux && !cfg!(target_os = "linux") => {
+                    return Err("local Linux backend requires Linux".into());
                 }
                 Backend::Ssh { ssh_alias } if !safe_name(ssh_alias) || self.ssh.is_none() => {
                     return Err("SSH target requires a literal alias and SSH configuration".into());
@@ -223,14 +237,29 @@ pub fn local_invocation(action: Action) -> Invocation {
     }
 }
 
+pub fn local_linux_invocation(action: Action) -> Invocation {
+    Invocation {
+        executable: "/usr/bin/sudo".into(),
+        args: vec!["-n".into(), LINUX_CONTROL.into(), action.as_str().into()],
+    }
+}
+
 pub fn invocation(config: &Config, name: &str, action: Action) -> Result<Invocation, String> {
     let target = config.target(name)?;
     match &target.backend {
-        Backend::Local => {
-            if !cfg!(windows) {
-                return Err("local Windows backend requires Windows".into());
+        Backend::Local => match target.platform {
+            Platform::Windows => {
+                if !cfg!(windows) {
+                    return Err("local Windows backend requires Windows".into());
+                }
+                Ok(local_invocation(action))
             }
-            Ok(local_invocation(action))
+            Platform::Linux => {
+                if !cfg!(target_os = "linux") {
+                    return Err("local Linux backend requires Linux".into());
+                }
+                Ok(local_linux_invocation(action))
+            }
         }
         Backend::Ssh { ssh_alias } => {
             let ssh = config.ssh.as_ref().ok_or("SSH configuration is required")?;
@@ -256,11 +285,17 @@ pub fn invocation(config: &Config, name: &str, action: Action) -> Result<Invocat
                 args.extend(["-o".into(), option]);
             }
             args.push(ssh_alias.clone());
-            args.push(format!(
-                "{POWERSHELL} -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden \
-                 -ExecutionPolicy RemoteSigned -File \"{SCRIPT}\" -Action {}",
-                action.as_str()
-            ));
+            match target.platform {
+                Platform::Windows => args.push(format!(
+                    "{POWERSHELL} -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden \
+                     -ExecutionPolicy RemoteSigned -File \"{SCRIPT}\" -Action {}",
+                    action.as_str()
+                )),
+                Platform::Linux => args.push(format!(
+                    "sudo -n {LINUX_CONTROL} {}",
+                    action.as_str()
+                )),
+            }
             Ok(Invocation {
                 executable: ssh.executable.clone(),
                 args,

@@ -1,0 +1,15 @@
+[Unit]
+Description=JOONS VPN 3 Engine (mihomo)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/joons-vpn-3/runtime
+ExecStart=/opt/joons-vpn-3/runtime/mihomo -d /opt/joons-vpn-3/runtime -f /opt/joons-vpn-3/runtime/config.yaml
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
