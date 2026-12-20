@@ -1,5 +1,7 @@
 # JOONS VPN
 
+**Maintaining this module?** Start with the [operator and repair manual](MAINTENANCE.md). It maps the tray, CLI, MCP server, Windows tasks and engine, and includes a [status-error decision tree](MAINTENANCE.md#when-the-window-reports-failure). If a switch loses its reply, inspect the target before sending another switch. `exit` reads egress; it is not a disconnect command.
+
 JOONS 3.0 · Windows tray, CLI and stdio MCP module. The Windows host runs an operator-supplied mihomo engine. The MCP server runs locally on Windows or dispatches fixed actions from Linux via OpenSSH. This repository contains no subscription, credentials, VPN servers or bundled engine.
 
 ## Build
