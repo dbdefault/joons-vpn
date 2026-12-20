@@ -457,13 +457,15 @@ impl VpnServer {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Arguments {
-            host: String,
+            #[serde(default)]
+            host: Option<String>,
         }
         let args: Arguments = serde_json::from_value(arguments).map_err(|_| {
             ErrorData::invalid_params("only explicit string host is accepted", None)
         })?;
         let Some(config) = &self.config else {
-            if !action.read_only() || args.host != "TEST-PC" {
+            let probe_host = args.host.as_deref().unwrap_or("TEST-PC");
+            if !action.read_only() || probe_host != "TEST-PC" {
                 return Err(ErrorData::invalid_params("invalid VPN probe", None));
             }
             return Ok(CallToolResult::structured(json!({
@@ -471,12 +473,18 @@ impl VpnServer {
                 "message":"isolated contract probe"
             })));
         };
-        let call = invocation(config, &args.host, action)
+        let Some(host) = args.host.as_deref() else {
+            return Err(ErrorData::invalid_params(
+                "only explicit string host is accepted",
+                None,
+            ));
+        };
+        let call = invocation(config, host, action)
             .map_err(|e| ErrorData::invalid_params(e, None))?;
         let index = config
             .targets
             .iter()
-            .position(|t| t.target_pc == args.host)
+            .position(|t| t.target_pc == host)
             .expect("validated target");
         let _guard = self.locks[index].lock().await;
         let result = execute(call).await.unwrap_or_else(BackendResult::failure);
