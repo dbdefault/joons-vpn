@@ -391,12 +391,12 @@ impl VpnServer {
             None => vec!["TEST-PC"],
         };
         [
-            (Action::Status, "Read VPN connection status. Only ok=true with mode=off confirms disconnection. A failed or timed-out query leaves state unknown even when connected=false. A prior operation on the host can delay the query."),
+            (Action::Status, "Read VPN connection status. Only ok=true with mode=off confirms disconnection. A failed or timed-out query leaves state unknown even when connected=false. A prior operation on the host can delay the query. Check ok and mode. With mode=off, ip may be empty and does not establish the direct public IP. In mode=unverified, even a reported IP does not verify Seattle egress."),
             (Action::On, "Connect the configured VPN."),
             (Action::Off, "Disconnect the configured VPN."),
             (
                 Action::Exit,
-                "Read the Seattle VPN exit information without changes.",
+                "Read the Seattle VPN exit information without changes. Check ok and mode. With mode=off, ip may be empty and does not establish the direct public IP. In mode=unverified, even a reported IP does not verify Seattle egress.",
             ),
         ]
         .into_iter()

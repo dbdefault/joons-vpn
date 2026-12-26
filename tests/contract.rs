@@ -139,6 +139,16 @@ async fn tools_require_explicit_target_and_reject_shell_input() {
     assert_eq!(tools.as_array().unwrap().len(), 4);
     for tool in tools.as_array().unwrap() {
         let read_only = matches!(tool["name"].as_str().unwrap(), "vpn.status" | "vpn.exit");
+        if read_only {
+            let description = tool["description"].as_str().unwrap();
+            for term in ["mode=off", "empty", "unverified", "Seattle"] {
+                assert!(
+                    description.contains(term),
+                    "missing {term} for {}",
+                    tool["name"]
+                );
+            }
+        }
         assert_eq!(tool["annotations"]["readOnlyHint"], read_only);
         assert_eq!(tool["inputSchema"]["required"], json!(["host"]));
         assert_eq!(
