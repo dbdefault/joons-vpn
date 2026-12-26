@@ -308,3 +308,7 @@ foreach ($line in [IO.File]::ReadAllLines((Resolve-Path .\SHA256SUMS).Path)) {
 ```
 
 Reject missing, extra or duplicate members independently of the digest check. Inspect the archive before extraction for unsafe paths or links. Verify that `receipt.json` matches the intended Git commit, OS, architecture and manifest, not just the filename. Do not run an installer during archive inspection.
+
+## Reading status
+
+A status request can wait for another operation on the same host before its execution timeout starts. Treat failed or timed-out requests as unknown even when connected is false. Confirm disconnection only with ok=true and mode=off. After the earlier operation finishes, obtain an authorized status check before taking further action.

@@ -391,7 +391,7 @@ impl VpnServer {
             None => vec!["TEST-PC"],
         };
         [
-            (Action::Status, "Read VPN connection status."),
+            (Action::Status, "Read VPN connection status. Only ok=true with mode=off confirms disconnection. A failed or timed-out query leaves state unknown even when connected=false. A prior operation on the host can delay the query."),
             (Action::On, "Connect the configured VPN."),
             (Action::Off, "Disconnect the configured VPN."),
             (
