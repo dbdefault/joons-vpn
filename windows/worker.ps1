@@ -25,7 +25,13 @@ function Integrity {
         if ((Get-FileHash "$runtime\$name").Hash -ne $manifest.files.$name) { throw 'Asset integrity check failed' }
     }
 }
-function Selected {
+function ControllerReply($web, [int]$timeoutMs) {
+    if ($timeoutMs -le 0) { return $false }
+    $request = $web.DownloadStringTaskAsync([Uri]'http://127.0.0.1:19091/proxies/EXIT')
+    if (!$request.Wait($timeoutMs)) { $web.CancelAsync(); return $false }
+    return (($request.Result | ConvertFrom-Json).now -ceq 'SEATTLE')
+}
+function Selected([int]$timeoutMs = 3000) {
     $p = @(Engine)
     if ($p.Count -ne 1 -or !(Tunnel)) { return $false }
     $listener = Get-NetTCPConnection -State Listen -LocalAddress 127.0.0.1 -LocalPort 19091 -ErrorAction SilentlyContinue
@@ -36,7 +42,7 @@ function Selected {
     try {
         $web.Proxy = $null
         $web.Headers['Authorization'] = "Bearer $auth"
-        ($web.DownloadString('http://127.0.0.1:19091/proxies/EXIT') | ConvertFrom-Json).now -ceq 'SEATTLE'
+        ControllerReply $web $timeoutMs
     } catch { $false } finally { $web.Dispose() }
 }
 function Probe {
@@ -121,7 +127,9 @@ try {
         [IO.File]::WriteAllText($intent,$reply.id)
         Start-ScheduledTask $taskName
         $timer = [Diagnostics.Stopwatch]::StartNew()
-        while ($timer.Elapsed.TotalSeconds -lt 35 -and !(Selected)) {
+        while ($timer.Elapsed.TotalSeconds -lt 35) {
+            $remaining = [int](35000 - $timer.ElapsedMilliseconds)
+            if (Selected ([Math]::Min(3000, $remaining))) { break }
             if (!(Test-Path $intent)) { throw 'stopped' }
             Start-Sleep -Milliseconds 500
         }

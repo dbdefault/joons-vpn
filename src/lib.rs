@@ -139,7 +139,9 @@ impl Config {
                 Backend::Local if target.platform == Platform::Windows && !cfg!(windows) => {
                     return Err("local Windows backend requires Windows".into());
                 }
-                Backend::Local if target.platform == Platform::Linux && !cfg!(target_os = "linux") => {
+                Backend::Local
+                    if target.platform == Platform::Linux && !cfg!(target_os = "linux") =>
+                {
                     return Err("local Linux backend requires Linux".into());
                 }
                 Backend::Ssh { ssh_alias } if !safe_name(ssh_alias) || self.ssh.is_none() => {
@@ -196,6 +198,9 @@ impl BackendResult {
             .trim_start_matches('\u{feff}');
         let result: Self = serde_json::from_str(text)
             .map_err(|_| "backend stdout does not match the JSON contract".to_string())?;
+        if result.mode == "seattle" && result.ip.is_empty() {
+            return Err("verified Seattle mode requires a nonempty IP address".into());
+        }
         if !result.ip.is_empty() && result.ip.parse::<std::net::IpAddr>().is_err() {
             return Err("backend ip must be an IP address or empty".into());
         }
@@ -260,7 +265,7 @@ pub fn invocation(config: &Config, name: &str, action: Action) -> Result<Invocat
                 }
                 Ok(local_linux_invocation(action))
             }
-        }
+        },
         Backend::Ssh { ssh_alias } => {
             let ssh = config.ssh.as_ref().ok_or("SSH configuration is required")?;
             let mut args = vec![
@@ -291,10 +296,9 @@ pub fn invocation(config: &Config, name: &str, action: Action) -> Result<Invocat
                      -ExecutionPolicy RemoteSigned -File \"{SCRIPT}\" -Action {}",
                     action.as_str()
                 )),
-                Platform::Linux => args.push(format!(
-                    "sudo -n {LINUX_CONTROL} {}",
-                    action.as_str()
-                )),
+                Platform::Linux => {
+                    args.push(format!("sudo -n {LINUX_CONTROL} {}", action.as_str()))
+                }
             }
             Ok(Invocation {
                 executable: ssh.executable.clone(),
@@ -482,8 +486,8 @@ impl VpnServer {
                 None,
             ));
         };
-        let call = invocation(config, host, action)
-            .map_err(|e| ErrorData::invalid_params(e, None))?;
+        let call =
+            invocation(config, host, action).map_err(|e| ErrorData::invalid_params(e, None))?;
         let index = config
             .targets
             .iter()

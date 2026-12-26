@@ -97,6 +97,7 @@ fn configuration_rejects_untrusted_routes_and_paths() {
 fn backend_stdout_is_a_strict_typed_contract() {
     assert!(BackendResult::parse(br#"{"ok":true,"connected":true,"mode":"seattle","ip":"203.0.113.4","message":"ready"}"#).unwrap().ok);
     for output in [
+        r#"{"ok":true,"connected":true,"mode":"seattle","ip":"","message":"verified"}"#,
         r#"{"ok":"true","connected":true,"mode":"seattle","ip":"","message":""}"#,
         r#"{"ok":true,"connected":true,"mode":"seattle","ip":"not-ip","message":""}"#,
         r#"{"ok":true,"connected":true,"mode":"arbitrary","ip":"","message":""}"#,

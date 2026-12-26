@@ -71,6 +71,18 @@ wait_down() {
   return 1
 }
 
+rollback() {
+  local reason="$1"
+  if ! systemctl stop "$SERVICE" >/dev/null 2>&1; then
+    emit false false unknown "" "$reason; engine stop failed"
+  elif ! wait_down; then
+    emit false false unknown "" "$reason; tunnel shutdown not confirmed"
+  else
+    emit false false off "" "$reason; rolled back"
+  fi
+  exit 1
+}
+
 exec 9>"$LOCK"
 if ! flock -w 20 9; then
   emit false false unknown "" "Another operation is running"
@@ -94,9 +106,7 @@ if [ "$ACTION" = "on" ]; then
       exit 1
     fi
     if ! systemctl start "$SERVICE" >/dev/null 2>&1; then
-      systemctl stop "$SERVICE" >/dev/null 2>&1 || true
-      emit false false off "" "Engine startup failed; rolled back"
-      exit 1
+      rollback "Engine startup failed"
     fi
     i=0
     while [ $i -lt 70 ]; do
@@ -107,14 +117,11 @@ if [ "$ACTION" = "on" ]; then
     done
   fi
   ip="$(probe_ip)"
-  if [ "$ip" = "$EXPECTED" ] && selected_seattle; then
+  if [ -n "$ip" ] && [ "$ip" = "$EXPECTED" ] && selected_seattle; then
     emit true true seattle "$ip" "Seattle verified"
     exit 0
   else
-    systemctl stop "$SERVICE" >/dev/null 2>&1 || true
-    wait_down || true
-    emit false false off "" "Seattle exit not verified; rolled back"
-    exit 1
+    rollback "Seattle exit not verified"
   fi
 fi
 
@@ -125,7 +132,7 @@ if ! systemctl is-active --quiet "$SERVICE" && ! tun_up; then
 fi
 
 ip="$(probe_ip)"
-if [ "$ip" = "$EXPECTED" ] && selected_seattle; then
+if [ -n "$ip" ] && [ "$ip" = "$EXPECTED" ] && selected_seattle; then
   emit true true seattle "$ip" "Seattle verified"
   exit 0
 fi

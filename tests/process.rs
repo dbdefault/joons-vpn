@@ -35,26 +35,32 @@ async fn process_stdout_and_exit_status_must_agree() {
 
 #[test]
 fn linux_ssh_target_uses_linux_control_script() {
-    let cfg = joons_vpn::Config::parse(
-        r#"{
-            "schema_version": 1,
-            "targets": [
-                {"target_pc": "WIN-PC", "transport": "ssh", "ssh_alias": "win-pc"},
-                {"target_pc": "LINUX-PC", "transport": "ssh", "ssh_alias": "linux-pc", "platform": "linux"}
-            ],
-            "ssh": {
-                "executable": "/usr/bin/ssh",
-                "config_file": "/etc/ssh/config",
-                "known_hosts_file": "/etc/ssh/known_hosts",
-                "identity_file": "/etc/ssh/id_ed25519"
-            }
-        }"#,
-    )
-    .expect("valid mixed config");
+    let root = if cfg!(windows) {
+        "C:/fixture"
+    } else {
+        "/fixture"
+    };
+    let fixture = serde_json::json!({
+        "schema_version": 1,
+        "targets": [
+            {"target_pc": "WIN-PC", "transport": "ssh", "ssh_alias": "win-pc"},
+            {"target_pc": "LINUX-PC", "transport": "ssh", "ssh_alias": "linux-pc", "platform": "linux"}
+        ],
+        "ssh": {
+            "executable": format!("{root}/ssh"),
+            "config_file": format!("{root}/config"),
+            "known_hosts_file": format!("{root}/known_hosts"),
+            "identity_file": format!("{root}/id_ed25519")
+        }
+    });
+    let cfg = joons_vpn::Config::parse(&fixture.to_string()).expect("valid mixed config");
 
     let win = joons_vpn::invocation(&cfg, "WIN-PC", joons_vpn::Action::Status).unwrap();
     assert!(win.args.last().unwrap().contains("control.ps1"));
 
     let lin = joons_vpn::invocation(&cfg, "LINUX-PC", joons_vpn::Action::Status).unwrap();
-    assert_eq!(lin.args.last().unwrap(), "sudo -n /opt/joons-vpn-3/control.sh status");
+    assert_eq!(
+        lin.args.last().unwrap(),
+        "sudo -n /opt/joons-vpn-3/control.sh status"
+    );
 }
