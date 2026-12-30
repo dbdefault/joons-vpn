@@ -1,4 +1,5 @@
-use joons_vpn::{Invocation, execute};
+use joons_vpn::{BackendResult, Invocation, execute, execute_within};
+use std::time::{Duration, Instant};
 
 fn fixture(stdout: &str, exit: i32) -> Invocation {
     #[cfg(windows)]
@@ -20,6 +21,75 @@ fn fixture(stdout: &str, exit: i32) -> Invocation {
             args: vec!["-c".into(), format!("printf '%s' '{stdout}'; exit {exit}")],
         }
     }
+}
+
+fn sleeping(seconds: u32) -> Invocation {
+    #[cfg(windows)]
+    {
+        Invocation {
+            executable: joons_vpn::POWERSHELL.into(),
+            args: vec![
+                "-NoProfile".into(),
+                "-NonInteractive".into(),
+                "-Command".into(),
+                format!("Start-Sleep -Seconds {seconds}"),
+            ],
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Invocation {
+            executable: "/bin/sh".into(),
+            args: vec!["-c".into(), format!("sleep {seconds}")],
+        }
+    }
+}
+
+#[tokio::test]
+async fn hung_backend_is_bounded_by_deadline_and_reports_timeout() {
+    let started = Instant::now();
+    let error = execute_within(sleeping(30), Duration::from_millis(400))
+        .await
+        .expect_err("sleeping backend must not return a result");
+    assert_eq!(error.code, "TIMEOUT");
+    assert!(error.message.contains("seconds"), "{}", error.message);
+    assert!(error.message.contains("not retried"), "{}", error.message);
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[tokio::test]
+async fn ssh_exit_255_reports_host_unreachable() {
+    let error = execute_within(fixture("", 255), Duration::from_secs(30))
+        .await
+        .expect_err("ssh exit 255 is not a backend result");
+    assert_eq!(error.code, "HOST_UNREACHABLE");
+}
+
+#[test]
+fn timeout_payload_names_host_and_stays_inside_client_timeout() {
+    let result = BackendResult::error("JOONS-BRAIN", "TIMEOUT", "no result within 20 seconds");
+    let value = serde_json::to_value(&result).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "ok": false,
+            "connected": false,
+            "mode": "unknown",
+            "ip": "",
+            "message": "no result within 20 seconds",
+            "error_code": "TIMEOUT",
+            "host": "JOONS-BRAIN"
+        })
+    );
+    assert_eq!(joons_vpn::PROBE_DEADLINE, Duration::from_secs(20));
+    assert!(joons_vpn::PROBE_DEADLINE < Duration::from_secs(45));
+    let clean = BackendResult::parse(
+        br#"{"ok":true,"connected":false,"mode":"off","ip":"","message":"JOONS VPN off"}"#,
+    )
+    .unwrap();
+    let clean = serde_json::to_value(clean).unwrap();
+    assert!(clean.get("error_code").is_none());
+    assert!(clean.get("host").is_none());
 }
 
 #[tokio::test]

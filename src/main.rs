@@ -1,4 +1,4 @@
-use joons_vpn::{Action, BackendResult, Config, VpnServer, execute, local_invocation};
+use joons_vpn::{Action, BackendResult, Config, VpnServer, local_invocation};
 use rmcp::{ServiceExt, transport::stdio};
 
 #[tokio::main]
@@ -42,9 +42,9 @@ async fn run() -> Result<i32, String> {
     } else {
         let action = Action::parse(&args[0])?;
         let result = if cfg!(windows) {
-            execute(local_invocation(action))
+            joons_vpn::execute_within(local_invocation(action), joons_vpn::DEADLINE)
                 .await
-                .unwrap_or_else(BackendResult::failure)
+                .unwrap_or_else(|error| BackendResult::error("", error.code, error.message))
         } else {
             BackendResult::failure("direct local CLI requires Windows; use serve for SSH routing")
         };

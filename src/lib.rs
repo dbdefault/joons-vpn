@@ -21,6 +21,8 @@ pub const POWERSHELL: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powers
 pub const SCRIPT: &str = r"C:\Program Files\JOONS VPN 3\control.ps1";
 pub const LINUX_CONTROL: &str = "/opt/joons-vpn-3/control.sh";
 pub const DEADLINE: Duration = Duration::from_secs(150);
+pub const PROBE_DEADLINE: Duration = Duration::from_secs(20);
+pub const SSH_CONNECT_TIMEOUT_SECS: u32 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -179,6 +181,10 @@ pub struct BackendResult {
     pub mode: String,
     pub ip: String,
     pub message: String,
+    #[serde(skip_deserializing, skip_serializing_if = "String::is_empty")]
+    pub error_code: String,
+    #[serde(skip_deserializing, skip_serializing_if = "String::is_empty")]
+    pub host: String,
 }
 
 impl BackendResult {
@@ -189,6 +195,16 @@ impl BackendResult {
             mode: "unknown".into(),
             ip: String::new(),
             message: message.into(),
+            error_code: String::new(),
+            host: String::new(),
+        }
+    }
+
+    pub fn error(host: &str, error_code: &str, message: impl Into<String>) -> Self {
+        Self {
+            error_code: error_code.into(),
+            host: host.into(),
+            ..Self::failure(message)
         }
     }
 
@@ -280,7 +296,7 @@ pub fn invocation(config: &Config, name: &str, action: Action) -> Result<Invocat
                 "PasswordAuthentication=no".into(),
                 "KbdInteractiveAuthentication=no".into(),
                 "ConnectionAttempts=1".into(),
-                "ConnectTimeout=150".into(),
+                format!("ConnectTimeout={SSH_CONNECT_TIMEOUT_SECS}"),
                 "ForwardAgent=no".into(),
                 "ClearAllForwardings=yes".into(),
                 "PermitLocalCommand=no".into(),
@@ -308,7 +324,48 @@ pub fn invocation(config: &Config, name: &str, action: Action) -> Result<Invocat
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecutionError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl ExecutionError {
+    fn timeout(deadline: Duration) -> Self {
+        Self {
+            code: "TIMEOUT",
+            message: format!(
+                "no result within {} seconds; not retried; outcome may be unknown",
+                deadline.as_secs().max(1)
+            ),
+        }
+    }
+
+    fn unreachable() -> Self {
+        Self {
+            code: "HOST_UNREACHABLE",
+            message:
+                "connection failed (exit 255); host is unreachable or refused SSH; not retried"
+                    .into(),
+        }
+    }
+
+    fn backend(message: impl Into<String>) -> Self {
+        Self {
+            code: "BACKEND_FAILED",
+            message: message.into(),
+        }
+    }
+}
+
 pub async fn execute(call: Invocation) -> Result<BackendResult, String> {
+    execute_within(call, DEADLINE).await.map_err(|e| e.message)
+}
+
+pub async fn execute_within(
+    call: Invocation,
+    deadline: Duration,
+) -> Result<BackendResult, ExecutionError> {
     let mut command = Command::new(call.executable);
     command
         .args(call.args)
@@ -328,12 +385,18 @@ pub async fn execute(call: Invocation) -> Result<BackendResult, String> {
     }
     let mut child = command
         .spawn()
-        .map_err(|_| "backend process could not be started".to_string())?;
-    let mut stdout = child.stdout.take().ok_or("backend stdout unavailable")?;
-    let mut stderr = child.stderr.take().ok_or("backend stderr unavailable")?;
+        .map_err(|_| ExecutionError::backend("backend process could not be started"))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| ExecutionError::backend("backend stdout unavailable"))?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| ExecutionError::backend("backend stderr unavailable"))?;
     let mut output = Vec::new();
     let mut sink = tokio::io::sink();
-    let result = tokio::time::timeout(DEADLINE, async {
+    let result = tokio::time::timeout(deadline, async {
         tokio::try_join!(
             child.wait(),
             stdout.read_to_end(&mut output),
@@ -345,21 +408,37 @@ pub async fn execute(call: Invocation) -> Result<BackendResult, String> {
         Err(_) => {
             let _ = child.kill().await;
             let _ = child.wait().await;
-            Err("backend exceeded 150 seconds; not retried; remote outcome may be unknown".into())
+            Err(ExecutionError::timeout(deadline))
         }
         Ok(Err(_)) => {
             let _ = child.kill().await;
             let _ = child.wait().await;
-            Err("backend process I/O failed; not retried; outcome may be unknown".into())
+            Err(ExecutionError::backend(
+                "backend process I/O failed; not retried; outcome may be unknown",
+            ))
         }
         Ok(Ok((status, _, _))) => {
-            let parsed = BackendResult::parse(&output)?;
+            if status.code() == Some(255) {
+                return Err(ExecutionError::unreachable());
+            }
+            let parsed = BackendResult::parse(&output).map_err(ExecutionError::backend)?;
             if !status.success() && parsed.ok {
-                return Err("backend exited unsuccessfully despite ok:true".into());
+                return Err(ExecutionError::backend(
+                    "backend exited unsuccessfully despite ok:true",
+                ));
             }
             Ok(parsed)
         }
     }
+}
+
+fn structured(result: BackendResult) -> CallToolResult {
+    let failed = !result.ok;
+    let mut response = CallToolResult::structured(
+        serde_json::to_value(result).expect("serializable backend result"),
+    );
+    response.is_error = Some(failed);
+    response
 }
 
 #[derive(Clone)]
@@ -438,7 +517,9 @@ impl VpnServer {
                         "connected":{"type":"boolean"},
                         "mode":{"type":"string","enum":["off","seattle","unknown","unverified"]},
                         "ip":{"type":"string"},
-                        "message":{"type":"string"}
+                        "message":{"type":"string"},
+                        "error_code":{"type":"string"},
+                        "host":{"type":"string"}
                     },
                     "required":["ok","connected","mode","ip","message"],
                     "additionalProperties":false
@@ -493,14 +574,32 @@ impl VpnServer {
             .iter()
             .position(|t| t.target_pc == host)
             .expect("validated target");
-        let _guard = self.locks[index].lock().await;
-        let result = execute(call).await.unwrap_or_else(BackendResult::failure);
-        let failed = !result.ok;
-        let mut response = CallToolResult::structured(
-            serde_json::to_value(result).expect("serializable backend result"),
-        );
-        response.is_error = Some(failed);
-        Ok(response)
+        let deadline = if action.read_only() {
+            PROBE_DEADLINE
+        } else {
+            DEADLINE
+        };
+        let started = tokio::time::Instant::now();
+        let _guard = match tokio::time::timeout(deadline, self.locks[index].lock()).await {
+            Ok(guard) => guard,
+            Err(_) => {
+                let error = BackendResult::error(
+                    host,
+                    "TIMEOUT",
+                    format!(
+                        "another operation on this host held the lock for {} seconds; not retried; outcome may be unknown",
+                        deadline.as_secs()
+                    ),
+                );
+                return Ok(structured(error));
+            }
+        };
+        let remaining = deadline.saturating_sub(started.elapsed());
+        let result = match execute_within(call, remaining).await {
+            Ok(result) => result,
+            Err(error) => BackendResult::error(host, error.code, error.message),
+        };
+        Ok(structured(result))
     }
 }
 
